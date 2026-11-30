@@ -3,7 +3,7 @@ const express=require('express'),cors=require('cors'),jwt=require('jsonwebtoken'
 const db=require('./db');
 const app=express(),server=http.createServer(app);
 const io=require('socket.io')(server,{cors:{origin:'*'}});
-const upload=multer({storage:multer.diskStorage({destination:path.join(__dirname,'uploads'),filename:(r,f,cb)=>cb(null,Date.now()+'-'+Math.round(Math.random()*1e5)+(path.extname(f.originalname)||'.webm'))}),limits:{fileSize:10*1024*1024}});
+const upload=multer({storage:multer.diskStorage({destination:path.join(__dirname,'uploads'),filename:(r,f,cb)=>cb(null,Date.now()+'-'+Math.round(Math.random()*1e5)+(path.extname(f.originalname)||'.webm'))}),limits:{fileSize:25*1024*1024}});
 app.use(cors());app.use(express.json());app.use('/uploads',express.static(path.join(__dirname,'uploads')));
 const S=process.env.JWT_SECRET;
 const q=async(sql,p=[])=>(await db.query(sql,p))[0];
@@ -51,6 +51,10 @@ put('/api/children/:id',['admin'],async(req,res)=>{
  await q('UPDATE children SET name=COALESCE(?,name),batch_id=?,parent_id=?,allergies=?,active=? WHERE id=?',[name||null,batch_id,parent_id,allergies,active?1:0,req.params.id]);
  audit('child_updated|'+await nm('SELECT name FROM children WHERE id=?',req.params.id),req.user.id);res.json({ok:1});
 });
+post('/api/children/:id/photo',['admin'],async(req,res)=>{ // child profile photo
+ if(!req.file)return res.status(400).json({error:'Choose a photo'});
+ await q('UPDATE children SET photo=? WHERE id=?',[req.file.filename,req.params.id]);audit('child_updated|'+await nm('SELECT name FROM children WHERE id=?',req.params.id),req.user.id);res.json({ok:1});
+},upload.single('photo'));
 del('/api/children/:id',['admin'],async(req,res)=>{ // activities + attendance go with it (ON DELETE CASCADE)
  const n=await nm('SELECT name FROM children WHERE id=?',req.params.id);await q('DELETE FROM children WHERE id=?',[req.params.id]);audit('child_removed|'+n,req.user.id);res.json({ok:1});
 });
@@ -92,8 +96,9 @@ get('/api/notices',null,async(req,res)=>{
  const sql='SELECT n.*,b.name batch FROM notices n LEFT JOIN batches b ON b.id=n.batch_id';
  res.json(req.user.role==='admin'?await q(sql+' ORDER BY n.created_at DESC'):await q(sql+' WHERE n.batch_id IS NULL OR n.batch_id IN (SELECT batch_id FROM children WHERE parent_id=?) OR n.batch_id IN (SELECT id FROM batches WHERE teacher_id=?) ORDER BY n.created_at DESC',[req.user.id,req.user.id]));
 });
-post('/api/notices',['admin'],async(req,res)=>{
- const{title,body,batch_id}=req.body;if(!title)return res.status(400).json({error:'Title required'});
+post('/api/notices',['admin','teacher'],async(req,res)=>{ // admin: all or one batch; teacher: own batch only
+ let{title,body,batch_id}=req.body;if(!title)return res.status(400).json({error:'Title required'});
+ if(req.user.role==='teacher'){const mine=await q('SELECT id FROM batches WHERE teacher_id=?',[req.user.id]);if(!mine.length)return res.status(400).json({error:'You have no batch'});batch_id=(mine.find(x=>x.id==batch_id)||mine[0]).id;}
  await q('INSERT INTO notices(title,body,batch_id,created_by) VALUES(?,?,?,?)',[title,body,batch_id||null,req.user.id]);
  const ps=batch_id?await q('SELECT id,phone FROM users WHERE id IN (SELECT parent_id FROM children WHERE batch_id=?) OR id IN (SELECT teacher_id FROM batches WHERE id=?)',[batch_id,batch_id]):await q("SELECT id,phone FROM users WHERE role IN ('parent','teacher')");
  ps.forEach(p=>notify(p,'notice',{title},'New notice: '+title));audit('notice_added|'+title,req.user.id);res.json({ok:1});
@@ -112,13 +117,13 @@ del('/api/contacts/:id',['admin'],async(req,res)=>{const n=await nm('SELECT labe
 
 // ---- SOS
 post('/api/sos',['teacher'],async(req,res)=>{
- const[t]=await q('SELECT sos_enabled FROM users WHERE id=?',[req.user.id]);
+ const[t]=await q('SELECT sos_enabled,phone FROM users WHERE id=?',[req.user.id]);
  if(!t||!t.sos_enabled)return res.status(403).json({error:'SOS access is disabled for your account'});
  const[c]=await q('SELECT label,phone FROM emergency_contacts WHERE id=?',[req.body.contact_id]);
  if(!c)return res.status(400).json({error:'Unknown emergency contact'});
  const loc=req.body.location||'Center';
  const r=await q('INSERT INTO sos_incidents(teacher_id,type,phone,location) VALUES(?,?,?,?)',[req.user.id,c.label,c.phone,loc]);
- const a={id:r.insertId,type:c.label,teacher:req.user.name,phone:c.phone,location:loc,time:new Date()};
+ const a={id:r.insertId,type:c.label,teacher:req.user.name,teacher_phone:t.phone,phone:c.phone,location:loc,time:new Date()};
  io.to('admins').emit('sos',a);
  (await q('SELECT DISTINCT u.id,u.phone FROM children c JOIN batches b ON b.id=c.batch_id JOIN users u ON u.id=c.parent_id WHERE b.teacher_id=?',[req.user.id]))
   .forEach(p=>{io.to('u'+p.id).emit('sos',a);sms(p.phone,`EMERGENCY (${a.type}) at the center. Contact the center now.`);});
@@ -162,5 +167,261 @@ del('/api/batches/:id',['admin'],async(req,res)=>{
  if((await q('SELECT id FROM children WHERE batch_id=?',[req.params.id])).length)return res.status(400).json({error:'This batch still has children. Move or remove them first.'});
  const n=await nm('SELECT name FROM batches WHERE id=?',req.params.id);await q('DELETE FROM batches WHERE id=?',[req.params.id]);audit('batch_removed|'+n,req.user.id);res.json({ok:1});
 });
+// Safe Pickup APIs
+// Safe Pickup APIs (secured: parent creates, teacher/admin verifies)
+post('/api/pickup',['parent'],async(req,res)=>{
+ const{child_id,child_name,guardian_name,relation}=req.body;
+ const gname=String(guardian_name||'').trim();
+ if(!gname)return res.status(400).json({error:'Pickup person name is required'});
+ const mine=await q('SELECT id,name FROM children WHERE parent_id=? AND active=1',[req.user.id]);
+ const c=child_id?mine.find(k=>String(k.id)===String(child_id)):mine.find(k=>k.name.trim().toLowerCase()===String(child_name||'').trim().toLowerCase());
+ if(!c)return res.status(400).json({error:'Choose one of your own children'});
+ const otp_code=String(require('crypto').randomInt(1000,10000));
+ await q('INSERT INTO safe_pickups (child_id,parent_id,child_name,guardian_name,relation,otp_code) VALUES (?,?,?,?,?,?)',[c.id,req.user.id,c.name,gname.slice(0,100),relation||null,otp_code]);
+ res.json({message:'OTP Generated!',otp_code});
+});
 
+get('/api/pickup',null,async(req,res)=>{
+ const{id,role}=req.user;
+ const cols='id,child_id,child_name,guardian_name,relation,status,created_at'; // no otp_code
+ res.json(role==='parent'?await q('SELECT * FROM safe_pickups WHERE parent_id=? ORDER BY created_at DESC',[id])
+  :role==='teacher'?await q(`SELECT ${cols} FROM safe_pickups WHERE child_id IN (SELECT c.id FROM children c JOIN batches b ON b.id=c.batch_id WHERE b.teacher_id=?) ORDER BY created_at DESC`,[id])
+  :await q(`SELECT ${cols} FROM safe_pickups ORDER BY created_at DESC`));
+});
+
+post('/api/pickup/verify',['teacher','admin'],async(req,res)=>{
+ const{id,entered_otp}=req.body;
+ const fail=(code,msg)=>res.status(code).json({success:false,error:msg,message:msg});
+ const[p]=await q('SELECT * FROM safe_pickups WHERE id=?',[id]);
+ if(!p)return fail(404,'Not found');
+ if(req.user.role==='teacher'&&!(await q('SELECT c.id FROM children c JOIN batches b ON b.id=c.batch_id WHERE c.id=? AND b.teacher_id=?',[p.child_id,req.user.id])).length)
+  return fail(403,'This child is not in your batch');
+ if(p.status==='Verified')return fail(400,'Already handed over. Ask the parent to create a new OTP.');
+ if(Date.now()-new Date(p.created_at)>24*3600*1000)return fail(400,'This OTP has expired. Ask the parent to create a new one.');
+ if(p.otp_code!==String(entered_otp||'').trim())return fail(400,'Wrong OTP! Do not handover.');
+ await q("UPDATE safe_pickups SET status='Verified' WHERE id=?",[id]);
+ res.json({success:true,message:'Verified! Safe to handover child.'});
+});
+
+post('/api/pickup/verify', null, async (req, res) => {
+  const { id, entered_otp } = req.body;
+  const rows = await q('SELECT * FROM safe_pickups WHERE id=?', [id]);
+  if (!rows.length) return res.status(404).json({ error: 'Not found' });
+  if (rows[0].otp_code === entered_otp) {
+    await q("UPDATE safe_pickups SET status='Verified' WHERE id=?", [id]);
+    res.json({ success: true, message: 'Verified! Safe to handover child.' });
+  } else {
+    res.status(400).json({ success: false, message: 'Wrong OTP! Do not handover.' });
+  }
+});
+
+// ---- Medical info & vaccinations
+const MED=['blood_group','food_allergy','drug_allergy','allergy_reaction','conditions','medications','hospital_name','hospital_phone','doctor_name','doctor_phone'];
+
+get('/api/medical/:cid',null,async(req,res)=>{
+ if(!await canSee(req.user,req.params.cid))return res.status(403).json({error:'Forbidden'});
+ const[info]=await q('SELECT * FROM medical_info WHERE child_id=?',[req.params.cid]);
+ const vaccines=await q("SELECT id,child_id,vaccine_name,dose,DATE_FORMAT(date_given,'%Y-%m-%d') date_given,DATE_FORMAT(next_due,'%Y-%m-%d') next_due,status FROM vaccinations WHERE child_id=? ORDER BY date_given DESC,id DESC",[req.params.cid]);
+ res.json({info:info||null,vaccines});
+});
+
+put('/api/medical/:cid',['parent','admin'],async(req,res)=>{
+ if(!await canSee(req.user,req.params.cid))return res.status(403).json({error:'Forbidden'});
+ const vals=MED.map(k=>String(req.body[k]??'').trim()||null);
+ if(vals[0]){vals[0]=vals[0].toUpperCase();if(!/^(A|B|AB|O)[+-]$/.test(vals[0]))return res.status(400).json({error:'Blood group must look like A+, B-, AB+, O+'});}
+ await q(`INSERT INTO medical_info(child_id,${MED.join(',')},updated_by) VALUES(?${',?'.repeat(MED.length)},?)
+  ON DUPLICATE KEY UPDATE ${MED.map(k=>k+'=VALUES('+k+')').join(',')},updated_by=VALUES(updated_by),updated_at=NOW()`,[req.params.cid,...vals,req.user.id]);
+  await q('UPDATE children SET allergies=? WHERE id=?',[[vals[1],vals[2]].filter(Boolean).join(', '),req.params.cid]);
+  audit('medical_updated|'+await nm('SELECT name FROM children WHERE id=?',req.params.cid),req.user.id);
+ res.json({ok:1});
+});
+
+post('/api/vaccinations',['parent','admin'],async(req,res)=>{
+ const{child_id,vaccine_name,dose,date_given,next_due}=req.body;
+ if(!child_id||!String(vaccine_name||'').trim()||!date_given)return res.status(400).json({error:'Vaccine name and date given are required'});
+ if(!await canSee(req.user,child_id))return res.status(403).json({error:'Forbidden'});
+ await q('INSERT INTO vaccinations(child_id,vaccine_name,dose,date_given,next_due,status) VALUES(?,?,?,?,?,?)',
+  [child_id,vaccine_name.trim(),dose||null,date_given,next_due||null,req.user.role==='admin'?'verified':'pending']);
+ audit('vaccine_added|'+vaccine_name.trim(),req.user.id);
+ res.json({ok:1});
+});
+
+put('/api/vaccinations/:id/verify',['admin'],async(req,res)=>{
+ const n=await nm('SELECT vaccine_name FROM vaccinations WHERE id=?',req.params.id);
+ await q("UPDATE vaccinations SET status='verified' WHERE id=?",[req.params.id]);
+ audit('vaccine_verified|'+n,req.user.id);
+ res.json({ok:1});
+});
+
+// ---- Fees
+const MONTH=/^\d{4}-(0[1-9]|1[0-2])$/;
+const PAYM=['bkash','nagad','rocket','bank'];
+const FEE_SQL=`SELECT f.id,f.child_id,f.month,f.amount,DATE_FORMAT(f.due_date,'%Y-%m-%d') due_date,f.status,f.method,f.trx_id,DATE_FORMAT(f.paid_at,'%Y-%m-%d') paid_at`;
+const feeChild=id=>nm('SELECT c.name FROM fee_invoices f JOIN children c ON c.id=f.child_id WHERE f.id=?',id);
+
+get('/api/fees/child/:cid',['parent','admin'],async(req,res)=>{
+ if(!await canSee(req.user,req.params.cid))return res.status(403).json({error:'Forbidden'});
+ res.json(await q(FEE_SQL+' FROM fee_invoices f WHERE f.child_id=? ORDER BY f.month DESC',[req.params.cid]));
+});
+
+get('/api/fees',['admin'],async(req,res)=>{
+ const m=req.query.month||'';
+ res.json(await q(FEE_SQL+`,c.name child_name FROM fee_invoices f JOIN children c ON c.id=f.child_id WHERE (?='' OR f.month=?) ORDER BY f.month DESC,c.name`,[m,m]));
+});
+
+put('/api/children/:id/fee',['admin'],async(req,res)=>{
+ const a=Number(req.body.monthly_fee);
+ if(!Number.isFinite(a)||a<0||a>1000000)return res.status(400).json({error:'Enter a valid amount'});
+ await q('UPDATE children SET monthly_fee=? WHERE id=?',[a,req.params.id]);
+ audit('fee_set|'+await nm('SELECT name FROM children WHERE id=?',req.params.id)+' '+a,req.user.id);
+ res.json({ok:1});
+});
+
+post('/api/fees/generate',['admin'],async(req,res)=>{
+ const{month}=req.body;
+ if(!MONTH.test(month||''))return res.status(400).json({error:'Month must look like 2026-12'});
+ const r=await q('INSERT IGNORE INTO fee_invoices(child_id,month,amount,due_date) SELECT id,?,monthly_fee,? FROM children WHERE active=1 AND monthly_fee>0',[month,month+'-10']);
+ audit('fees_generated|'+month+' ('+r.affectedRows+')',req.user.id);
+ res.json({created:r.affectedRows});
+});
+
+put('/api/fees/:id/submit',['parent'],async(req,res)=>{
+ const[inv]=await q('SELECT child_id,status FROM fee_invoices WHERE id=?',[req.params.id]);
+ if(!inv||!await canSee(req.user,inv.child_id))return res.status(403).json({error:'Forbidden'});
+ if(inv.status==='paid')return res.status(400).json({error:'Already paid'});
+ const trx=String(req.body.trx_id||'').trim();
+ if(!PAYM.includes(req.body.method)||trx.length<4||trx.length>50)return res.status(400).json({error:'Choose a method and enter the transaction ID'});
+ await q("UPDATE fee_invoices SET status='submitted',method=?,trx_id=? WHERE id=?",[req.body.method,trx,req.params.id]);
+ audit('fee_submitted|'+await feeChild(req.params.id),req.user.id);
+ res.json({ok:1});
+});
+
+put('/api/fees/:id/confirm',['admin'],async(req,res)=>{
+ const m=PAYM.concat('cash').includes(req.body.method)?req.body.method:null;
+ await q("UPDATE fee_invoices SET status='paid',paid_at=NOW(),method=COALESCE(?,method,'cash') WHERE id=?",[m,req.params.id]);
+ audit('fee_confirmed|'+await feeChild(req.params.id),req.user.id);
+ res.json({ok:1});
+});
+
+put('/api/fees/:id/reject',['admin'],async(req,res)=>{
+ await q("UPDATE fee_invoices SET status='unpaid',method=NULL,trx_id=NULL WHERE id=? AND status='submitted'",[req.params.id]);
+ audit('fee_rejected|'+await feeChild(req.params.id),req.user.id);
+ res.json({ok:1});
+});
+
+// ---- Child progress: growth, weekly notes, milestones
+const WEEK_SQL='DATE_SUB(CURDATE(),INTERVAL (DAYOFWEEK(CURDATE())-1) DAY)'; // সপ্তাহ শুরু রবিবার
+
+get('/api/progress/:cid',null,async(req,res)=>{
+ const cid=req.params.cid;
+ if(!await canSee(req.user,cid))return res.status(403).json({error:'Forbidden'});
+ const[w]=await q(`SELECT DATE_FORMAT(${WEEK_SQL},'%Y-%m-%d') w`);
+ const growth=await q("SELECT id,DATE_FORMAT(measured_on,'%Y-%m-%d') measured_on,height_cm,weight_kg FROM growth_records WHERE child_id=? ORDER BY measured_on,id",[cid]);
+ const comments=await q("SELECT w.id,DATE_FORMAT(w.week_start,'%Y-%m-%d') week_start,w.comment,u.name teacher FROM weekly_comments w LEFT JOIN users u ON u.id=w.teacher_id WHERE w.child_id=? ORDER BY w.week_start DESC LIMIT 12",[cid]);
+ const milestones=await q("SELECT m.id,m.area,m.name_bn,m.name_en,cm.status,DATE_FORMAT(cm.achieved_on,'%Y-%m-%d') achieved_on FROM milestones m LEFT JOIN child_milestones cm ON cm.milestone_id=m.id AND cm.child_id=? ORDER BY m.id",[cid]);
+ res.json({week:w.w,growth,comments,milestones});
+});
+
+post('/api/progress/:cid/growth',['teacher','admin'],async(req,res)=>{
+ if(!await canSee(req.user,req.params.cid))return res.status(403).json({error:'Forbidden'});
+ const num=v=>v===''||v==null?null:Number(v);
+ const h=num(req.body.height_cm),w=num(req.body.weight_kg);
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(req.body.measured_on||''))return res.status(400).json({error:'Date is required'});
+ if(h===null&&w===null)return res.status(400).json({error:'Enter height or weight'});
+ if((h!==null&&!(h>=30&&h<=200))||(w!==null&&!(w>=2&&w<=100)))return res.status(400).json({error:'Check the values: height 30-200 cm, weight 2-100 kg'});
+ await q('INSERT INTO growth_records(child_id,measured_on,height_cm,weight_kg,recorded_by) VALUES(?,?,?,?,?)',[req.params.cid,req.body.measured_on,h,w,req.user.id]);
+ res.json({ok:1});
+});
+
+del('/api/progress/growth/:id',['teacher','admin'],async(req,res)=>{
+ const[g]=await q('SELECT child_id FROM growth_records WHERE id=?',[req.params.id]);
+ if(!g||!await canSee(req.user,g.child_id))return res.status(403).json({error:'Forbidden'});
+ await q('DELETE FROM growth_records WHERE id=?',[req.params.id]);
+ res.json({ok:1});
+});
+
+put('/api/progress/:cid/comment',['teacher','admin'],async(req,res)=>{
+ if(!await canSee(req.user,req.params.cid))return res.status(403).json({error:'Forbidden'});
+ const c=String(req.body.comment||'').trim();
+ if(!c||c.length>1000)return res.status(400).json({error:'Write a note (up to 1000 characters)'});
+ await q(`INSERT INTO weekly_comments(child_id,week_start,comment,teacher_id) VALUES(?,${WEEK_SQL},?,?) ON DUPLICATE KEY UPDATE comment=VALUES(comment),teacher_id=VALUES(teacher_id)`,[req.params.cid,c,req.user.id]);
+ res.json({ok:1});
+});
+
+put('/api/progress/:cid/milestone',['teacher','admin'],async(req,res)=>{
+ const cid=req.params.cid,{milestone_id,status}=req.body;
+ if(!await canSee(req.user,cid))return res.status(403).json({error:'Forbidden'});
+ if(!(await q('SELECT id FROM milestones WHERE id=?',[milestone_id])).length)return res.status(400).json({error:'Unknown milestone'});
+ if(status==='none')await q('DELETE FROM child_milestones WHERE child_id=? AND milestone_id=?',[cid,milestone_id]);
+ else if(status==='learning'||status==='achieved')
+  await q("INSERT INTO child_milestones(child_id,milestone_id,status,achieved_on,teacher_id) VALUES(?,?,?,IF(?='achieved',CURDATE(),NULL),?) ON DUPLICATE KEY UPDATE status=VALUES(status),achieved_on=VALUES(achieved_on),teacher_id=VALUES(teacher_id)",[cid,milestone_id,status,status,req.user.id]);
+ else return res.status(400).json({error:'Invalid status'});
+ res.json({ok:1});
+});
+
+// ---- Photo gallery (built from activity photos)
+get('/api/gallery/:cid',null,async(req,res)=>{
+ if(!await canSee(req.user,req.params.cid))return res.status(403).json({error:'Forbidden'});
+ res.json(await q("SELECT id,photo,type,detail,DATE_FORMAT(created_at,'%Y-%m-%d') day FROM activities WHERE child_id=? AND photo IS NOT NULL AND photo<>'' ORDER BY created_at DESC,id DESC LIMIT 200",[req.params.cid]));
+});
+
+// ---- Events calendar
+const EV_SQL="SELECT e.id,e.title,e.description,e.location,DATE_FORMAT(e.event_date,'%Y-%m-%d') event_date,TIME_FORMAT(e.start_time,'%H:%i') start_time,e.batch_id,b.name batch_name FROM calendar_events e LEFT JOIN batches b ON b.id=e.batch_id WHERE e.event_date>=DATE_SUB(CURDATE(),INTERVAL 120 DAY)";
+const EV_ORD=' ORDER BY e.event_date,e.start_time LIMIT 300';
+
+get('/api/events',null,async(req,res)=>{
+ const{id,role}=req.user;
+ res.json(role==='admin'?await q(EV_SQL+EV_ORD)
+  :role==='parent'?await q(EV_SQL+' AND (e.batch_id IS NULL OR e.batch_id IN (SELECT batch_id FROM children WHERE parent_id=? AND active=1))'+EV_ORD,[id])
+  :await q(EV_SQL+' AND (e.batch_id IS NULL OR e.batch_id IN (SELECT id FROM batches WHERE teacher_id=?))'+EV_ORD,[id]));
+});
+
+post('/api/events',['admin'],async(req,res)=>{
+ const{title,description,event_date,start_time,location,batch_id,also}=req.body;
+ const t=String(title||'').trim();
+ if(!t||!/^\d{4}-\d{2}-\d{2}$/.test(event_date||''))return res.status(400).json({error:'Title and date are required'});
+ if(start_time&&!/^\d{2}:\d{2}$/.test(start_time))return res.status(400).json({error:'Invalid time'});
+ await q('INSERT INTO calendar_events(title,description,event_date,start_time,location,batch_id,created_by) VALUES(?,?,?,?,?,?,?)',
+  [t.slice(0,150),description||null,event_date,start_time||null,location||null,batch_id||null,req.user.id]);
+ if(also)await q('INSERT INTO notices(title,body,batch_id,created_by) VALUES(?,?,?,?)',
+  [t.slice(0,100),'📅 '+event_date+(start_time?' · '+start_time:'')+(location?' · 📍 '+location:'')+(description?'\n'+description:''),batch_id||null,req.user.id]);
+ audit('event_added|'+t,req.user.id);
+ res.json({ok:1});
+});
+
+del('/api/events/:id',['admin'],async(req,res)=>{
+ const n=await nm('SELECT title FROM calendar_events WHERE id=?',req.params.id);
+ await q('DELETE FROM calendar_events WHERE id=?',[req.params.id]);
+ audit('event_removed|'+n,req.user.id);
+ res.json({ok:1});
+});
+
+// ---- Complaints about teachers (parent -> admin only; teachers never see these)
+const CCAT=['behaviour','safety','communication','care','other'],CST=['submitted','reviewing','resolved'];
+
+post('/api/complaints',['parent'],async(req,res)=>{
+ const{child_id,category,anonymous}=req.body,d=String(req.body.details||'').trim();
+ if(!CCAT.includes(category)||d.length<10||d.length>2000)return res.status(400).json({error:'Choose a type and describe the problem (10-2000 characters)'});
+ if(!await canSee(req.user,child_id))return res.status(403).json({error:'Forbidden'});
+ const[b]=await q('SELECT b.teacher_id FROM children c JOIN batches b ON b.id=c.batch_id WHERE c.id=?',[child_id]);
+ if(!b||!b.teacher_id)return res.status(400).json({error:'This child has no teacher assigned'});
+ await q('INSERT INTO complaints(parent_id,child_id,teacher_id,category,details,anonymous) VALUES(?,?,?,?,?,?)',[req.user.id,child_id,b.teacher_id,category,d,anonymous?1:0]);
+ res.json({ok:1});
+});
+
+get('/api/complaints/mine',['parent'],async(req,res)=>res.json(await q(
+ "SELECT c.id,c.category,c.details,c.status,c.admin_reply,DATE_FORMAT(c.created_at,'%Y-%m-%d') day,t.name teacher_name FROM complaints c LEFT JOIN users t ON t.id=c.teacher_id WHERE c.parent_id=? ORDER BY c.id DESC",[req.user.id])));
+
+get('/api/complaints',['admin'],async(req,res)=>res.json(await q(
+ "SELECT c.id,c.category,c.details,c.status,c.admin_reply,c.anonymous,DATE_FORMAT(c.created_at,'%Y-%m-%d') day,t.name teacher_name,IF(c.anonymous,NULL,p.name) parent_name,IF(c.anonymous,NULL,ch.name) child_name FROM complaints c LEFT JOIN users t ON t.id=c.teacher_id LEFT JOIN users p ON p.id=c.parent_id LEFT JOIN children ch ON ch.id=c.child_id ORDER BY (c.status='resolved'),c.id DESC")));
+
+put('/api/complaints/:id',['admin'],async(req,res)=>{
+ const r=String(req.body.admin_reply||'').trim();
+ if(!CST.includes(req.body.status)||r.length>1000)return res.status(400).json({error:'Invalid status or reply too long'});
+ await q('UPDATE complaints SET status=?,admin_reply=? WHERE id=?',[req.body.status,r||null,req.params.id]);
+ audit('complaint_updated|#'+req.params.id+' '+req.body.status,req.user.id);
+ res.json({ok:1});
+});
 server.listen(process.env.PORT||5000,()=>console.log('API on port '+(process.env.PORT||5000)));
+
+
