@@ -3,7 +3,7 @@ const express=require('express'),cors=require('cors'),jwt=require('jsonwebtoken'
 const db=require('./db');
 const app=express(),server=http.createServer(app);
 const io=require('socket.io')(server,{cors:{origin:'*'}});
-const upload=multer({storage:multer.diskStorage({destination:path.join(__dirname,'uploads'),filename:(r,f,cb)=>cb(null,Date.now()+'-'+Math.round(Math.random()*1e5)+(path.extname(f.originalname)||'.webm'))}),limits:{fileSize:25*1024*1024}});
+const upload=multer({storage:multer.diskStorage({destination:path.join(__dirname,'uploads'),filename:(r,f,cb)=>cb(null,Date.now()+'-'+Math.round(Math.random()*1e5)+(path.extname(f.originalname)||'.webm'))}),limits:{fileSize:10*1024*1024}});
 app.use(cors());app.use(express.json());app.use('/uploads',express.static(path.join(__dirname,'uploads')));
 const S=process.env.JWT_SECRET;
 const q=async(sql,p=[])=>(await db.query(sql,p))[0];
@@ -32,29 +32,26 @@ put('/api/me/lang',null,async(req,res)=>{await q('UPDATE users SET lang=? WHERE 
 // ---- children
 get('/api/children',null,async(req,res)=>{
  const{id,role}=req.user;
- const sql='SELECT c.*,b.name batch,b.teacher_id,p.name parent_name,p.phone parent_phone,t.name teacher_name FROM children c LEFT JOIN batches b ON b.id=c.batch_id LEFT JOIN users p ON p.id=c.parent_id LEFT JOIN users t ON t.id=b.teacher_id';
+ const sql='SELECT c.*,b.name batch,b.teacher_id,p.name parent_name,p.phone parent_phone,p.address parent_address,t.name teacher_name FROM children c LEFT JOIN batches b ON b.id=c.batch_id LEFT JOIN users p ON p.id=c.parent_id LEFT JOIN users t ON t.id=b.teacher_id';
  res.json(role==='parent'?await q(sql+' WHERE c.active=1 AND c.parent_id=?',[id]):role==='teacher'?await q(sql+' WHERE c.active=1 AND b.teacher_id=?',[id]):await q(sql));
 });
-post('/api/children',['admin'],async(req,res)=>{
- const{name,batch_id,allergies,parent}=req.body;let parent_id=req.body.parent_id;
+const parseAge=v=>{if(v===undefined||v===null||v==='')return{ok:true,v:null};const n=Number(v);return(Number.isInteger(n)&&n>=0&&n<=12)?{ok:true,v:n}:{ok:false};};post('/api/children',['admin'],async(req,res)=>{
+const{name,batch_id,allergies,parent}=req.body;let parent_id=req.body.parent_id;const ag=parseAge(req.body.age);if(!ag.ok)return res.status(400).json({error:'Age must be a whole number from 0 to 12'});
  if(!name||!batch_id)return res.status(400).json({error:'Child name and batch are required'});
  if(!parent_id&&parent){ // create the parent account together with the child
   if(!parent.name||!parent.email||!parent.password)return res.status(400).json({error:'Parent name, email and password are required'});
   if((await q('SELECT id FROM users WHERE email=?',[parent.email])).length)return res.status(400).json({error:'This email is already used'});
-  const r=await q('INSERT INTO users(name,email,phone,password,role) VALUES(?,?,?,?,"parent")',[parent.name,parent.email,parent.phone||'',await bcrypt.hash(parent.password,10)]);
+  const r=await q('INSERT INTO users(name,email,phone,password,role,address) VALUES(?,?,?,?,"parent",?)',[parent.name,parent.email,parent.phone||'',await bcrypt.hash(parent.password,10),String(parent.address||'').trim().slice(0,255)||null]);
   parent_id=r.insertId;audit('parent_created|'+parent.name,req.user.id);}
  if(!parent_id)return res.status(400).json({error:'Parent is required'});
- await q('INSERT INTO children(name,batch_id,parent_id,allergies) VALUES(?,?,?,?)',[name,batch_id,parent_id,allergies||'']);audit('child_enrolled|'+name,req.user.id);res.json({ok:1});
+ await q('INSERT INTO children(name,age,batch_id,parent_id,allergies) VALUES(?,?,?,?,?)',[name,ag.v,batch_id,parent_id,allergies||'']);audit('child_enrolled|'+name,req.user.id);res.json({ok:1});
 });
 put('/api/children/:id',['admin'],async(req,res)=>{
- const{batch_id,parent_id,allergies,active,name}=req.body;
- await q('UPDATE children SET name=COALESCE(?,name),batch_id=?,parent_id=?,allergies=?,active=? WHERE id=?',[name||null,batch_id,parent_id,allergies,active?1:0,req.params.id]);
+ const{batch_id,parent_id,allergies,active,name}=req.body;const ag=parseAge(req.body.age);if(!ag.ok)return res.status(400).json({error:'Age must be a whole number from 0 to 12'});
+ await q('UPDATE children SET name=COALESCE(?,name),age=IF(?,?,age),batch_id=?,parent_id=?,allergies=?,active=? WHERE id=?',[name||null,'age' in req.body?1:0,ag.v,batch_id,parent_id,allergies,active?1:0,req.params.id]);
+  if('parent_address' in req.body)await q('UPDATE users SET address=? WHERE id=?',[String(req.body.parent_address||'').trim().slice(0,255)||null,parent_id]);
  audit('child_updated|'+await nm('SELECT name FROM children WHERE id=?',req.params.id),req.user.id);res.json({ok:1});
 });
-post('/api/children/:id/photo',['admin'],async(req,res)=>{ // child profile photo
- if(!req.file)return res.status(400).json({error:'Choose a photo'});
- await q('UPDATE children SET photo=? WHERE id=?',[req.file.filename,req.params.id]);audit('child_updated|'+await nm('SELECT name FROM children WHERE id=?',req.params.id),req.user.id);res.json({ok:1});
-},upload.single('photo'));
 del('/api/children/:id',['admin'],async(req,res)=>{ // activities + attendance go with it (ON DELETE CASCADE)
  const n=await nm('SELECT name FROM children WHERE id=?',req.params.id);await q('DELETE FROM children WHERE id=?',[req.params.id]);audit('child_removed|'+n,req.user.id);res.json({ok:1});
 });
@@ -96,9 +93,8 @@ get('/api/notices',null,async(req,res)=>{
  const sql='SELECT n.*,b.name batch FROM notices n LEFT JOIN batches b ON b.id=n.batch_id';
  res.json(req.user.role==='admin'?await q(sql+' ORDER BY n.created_at DESC'):await q(sql+' WHERE n.batch_id IS NULL OR n.batch_id IN (SELECT batch_id FROM children WHERE parent_id=?) OR n.batch_id IN (SELECT id FROM batches WHERE teacher_id=?) ORDER BY n.created_at DESC',[req.user.id,req.user.id]));
 });
-post('/api/notices',['admin','teacher'],async(req,res)=>{ // admin: all or one batch; teacher: own batch only
- let{title,body,batch_id}=req.body;if(!title)return res.status(400).json({error:'Title required'});
- if(req.user.role==='teacher'){const mine=await q('SELECT id FROM batches WHERE teacher_id=?',[req.user.id]);if(!mine.length)return res.status(400).json({error:'You have no batch'});batch_id=(mine.find(x=>x.id==batch_id)||mine[0]).id;}
+post('/api/notices',['admin'],async(req,res)=>{
+ const{title,body,batch_id}=req.body;if(!title)return res.status(400).json({error:'Title required'});
  await q('INSERT INTO notices(title,body,batch_id,created_by) VALUES(?,?,?,?)',[title,body,batch_id||null,req.user.id]);
  const ps=batch_id?await q('SELECT id,phone FROM users WHERE id IN (SELECT parent_id FROM children WHERE batch_id=?) OR id IN (SELECT teacher_id FROM batches WHERE id=?)',[batch_id,batch_id]):await q("SELECT id,phone FROM users WHERE role IN ('parent','teacher')");
  ps.forEach(p=>notify(p,'notice',{title},'New notice: '+title));audit('notice_added|'+title,req.user.id);res.json({ok:1});
@@ -117,13 +113,13 @@ del('/api/contacts/:id',['admin'],async(req,res)=>{const n=await nm('SELECT labe
 
 // ---- SOS
 post('/api/sos',['teacher'],async(req,res)=>{
- const[t]=await q('SELECT sos_enabled,phone FROM users WHERE id=?',[req.user.id]);
+ const[t]=await q('SELECT sos_enabled FROM users WHERE id=?',[req.user.id]);
  if(!t||!t.sos_enabled)return res.status(403).json({error:'SOS access is disabled for your account'});
  const[c]=await q('SELECT label,phone FROM emergency_contacts WHERE id=?',[req.body.contact_id]);
  if(!c)return res.status(400).json({error:'Unknown emergency contact'});
  const loc=req.body.location||'Center';
  const r=await q('INSERT INTO sos_incidents(teacher_id,type,phone,location) VALUES(?,?,?,?)',[req.user.id,c.label,c.phone,loc]);
- const a={id:r.insertId,type:c.label,teacher:req.user.name,teacher_phone:t.phone,phone:c.phone,location:loc,time:new Date()};
+ const a={id:r.insertId,type:c.label,teacher:req.user.name,phone:c.phone,location:loc,time:new Date()};
  io.to('admins').emit('sos',a);
  (await q('SELECT DISTINCT u.id,u.phone FROM children c JOIN batches b ON b.id=c.batch_id JOIN users u ON u.id=c.parent_id WHERE b.teacher_id=?',[req.user.id]))
   .forEach(p=>{io.to('u'+p.id).emit('sos',a);sms(p.phone,`EMERGENCY (${a.type}) at the center. Contact the center now.`);});
@@ -140,7 +136,8 @@ get('/api/audit',['admin'],async(_,res)=>res.json(await q('SELECT a.*,u.name FRO
 get('/api/stats',['admin'],async(_,res)=>{
  const[s]=await q("SELECT (SELECT COUNT(*) FROM users WHERE role='teacher') teachers,(SELECT COUNT(*) FROM users WHERE role='parent') parents,(SELECT COUNT(*) FROM children WHERE active=1) children,(SELECT COUNT(*) FROM sos_incidents WHERE status='open') open_incidents");res.json(s);
 });
-get('/api/users',['admin'],async(_,res)=>res.json(await q('SELECT id,name,email,phone,role,sos_enabled FROM users')));
+get('/api/me/address',['parent'],async(req,res)=>{const[u]=await q('SELECT address FROM users WHERE id=?',[req.user.id]);res.json({address:(u&&u.address)||''});});put('/api/me/address',['parent'],async(req,res)=>{const a=String(req.body.address||'').trim().slice(0,255);await q('UPDATE users SET address=? WHERE id=?',[a||null,req.user.id]);res.json({ok:1});});get('/api/users',['admin'],
+  async(_,res)=>res.json(await q('SELECT id,name,email,phone,role,sos_enabled FROM users')));
 post('/api/users',['admin'],async(req,res)=>{
  const{name,email,phone,password,role}=req.body;if(!name||!email||!password)return res.status(400).json({error:'Name, email and password required'});
  await q('INSERT INTO users(name,email,phone,password,role) VALUES(?,?,?,?,?)',[name,email,phone||'',await bcrypt.hash(password,10),role==='teacher'?'teacher':'parent']);audit('user_added|'+name,req.user.id);res.json({ok:1});
@@ -366,7 +363,7 @@ get('/api/gallery/:cid',null,async(req,res)=>{
 });
 
 // ---- Events calendar
-const EV_SQL="SELECT e.id,e.title,e.description,e.location,DATE_FORMAT(e.event_date,'%Y-%m-%d') event_date,TIME_FORMAT(e.start_time,'%H:%i') start_time,e.batch_id,b.name batch_name FROM calendar_events e LEFT JOIN batches b ON b.id=e.batch_id WHERE e.event_date>=DATE_SUB(CURDATE(),INTERVAL 120 DAY)";
+const EV_SQL="SELECT e.id,e.title,e.title_en,e.description,e.description_en,e.location,e.location_en,DATE_FORMAT(e.event_date,'%Y-%m-%d') event_date,TIME_FORMAT(e.start_time,'%H:%i') start_time,e.batch_id,b.name batch_name FROM calendar_events e LEFT JOIN batches b ON b.id=e.batch_id WHERE e.event_date>=DATE_SUB(CURDATE(),INTERVAL 120 DAY)";
 const EV_ORD=' ORDER BY e.event_date,e.start_time LIMIT 300';
 
 get('/api/events',null,async(req,res)=>{
@@ -377,12 +374,12 @@ get('/api/events',null,async(req,res)=>{
 });
 
 post('/api/events',['admin'],async(req,res)=>{
- const{title,description,event_date,start_time,location,batch_id,also}=req.body;
+ const{title,title_en,description,description_en,event_date,start_time,location,location_en,batch_id,also}=req.body;
  const t=String(title||'').trim();
  if(!t||!/^\d{4}-\d{2}-\d{2}$/.test(event_date||''))return res.status(400).json({error:'Title and date are required'});
  if(start_time&&!/^\d{2}:\d{2}$/.test(start_time))return res.status(400).json({error:'Invalid time'});
- await q('INSERT INTO calendar_events(title,description,event_date,start_time,location,batch_id,created_by) VALUES(?,?,?,?,?,?,?)',
-  [t.slice(0,150),description||null,event_date,start_time||null,location||null,batch_id||null,req.user.id]);
+ await q('INSERT INTO calendar_events(title,title_en,description,description_en,event_date,start_time,location,location_en,batch_id,created_by) VALUES(?,?,?,?,?,?,?,?,?,?)',
+  [t.slice(0,150),String(title_en||'').trim().slice(0,255)||null,description||null,description_en||null,event_date,start_time||null,location||null,location_en||null,batch_id||null,req.user.id]);
  if(also)await q('INSERT INTO notices(title,body,batch_id,created_by) VALUES(?,?,?,?)',
   [t.slice(0,100),'📅 '+event_date+(start_time?' · '+start_time:'')+(location?' · 📍 '+location:'')+(description?'\n'+description:''),batch_id||null,req.user.id]);
  audit('event_added|'+t,req.user.id);
@@ -423,5 +420,3 @@ put('/api/complaints/:id',['admin'],async(req,res)=>{
  res.json({ok:1});
 });
 server.listen(process.env.PORT||5000,()=>console.log('API on port '+(process.env.PORT||5000)));
-
-
