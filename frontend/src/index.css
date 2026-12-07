@@ -1,0 +1,271 @@
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-12px); }
+}
+
+.kids-row {
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 16px;
+  margin-top: 24px;
+}
+
+.kid {
+  width: 80px;
+  animation: float 3s ease-in-out infinite;
+  transition: transform 0.2s;
+}
+.kid:hover { transform: scale(1.2) rotate(-5deg); cursor: pointer; }
+.kid:nth-child(2) { width: 96px; animation-delay: 0.4s; }
+.kid:nth-child(3) { animation-delay: 0.8s; }
+.kid:nth-child(4) { width: 96px; animation-delay: 1.2s; }
+
+.pl-wrap{
+  position:fixed;inset:0;z-index:100;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  background:linear-gradient(135deg,#6366f1,#22d3ee);color:#fff;cursor:pointer;
+  transition:opacity .6s ease,transform .6s ease;
+}
+.pl-wrap.leave{opacity:0;transform:scale(1.05);pointer-events:none}
+
+/* বাঁ থেকে ডানে ফুটে ওঠা */
+@keyframes plWipe{
+  from{clip-path:inset(0 100% 0 0);opacity:.2;transform:translateY(8px)}
+  to{clip-path:inset(0 0 0 0);opacity:1;transform:none}
+}
+.pl-wipe{
+  display:inline-block;
+  padding:.2em .15em;line-height:1.35;
+  clip-path:inset(0 100% 0 0);
+  animation:plWipe 1.4s ease-out forwards;
+}
+
+@keyframes plBar{from{width:0}to{width:100%}}
+.pl-bar{height:4px;width:180px;margin-top:28px;border-radius:4px;background:rgba(255,255,255,.35);overflow:hidden}
+.pl-bar>i{display:block;height:100%;background:#fff;animation:plBar 3s ease-out forwards}
+
+@media (prefers-reduced-motion:reduce){
+  .pl-wipe{animation:none;clip-path:none;opacity:1;transform:none}
+  .pl-bar>i{animation:none;width:100%}
+}
+
+/* মেঘ ভাসার অ্যানিমেশন */
+@keyframes cloudMove {
+  0% { transform: translateX(-180px); }
+  100% { transform: translateX(105vw); }
+}
+
+/* বাবল উপরে ওঠার অ্যানিমেশন */
+@keyframes bubbleRise {
+  0% { transform: translateY(100vh) scale(0.8); opacity: 0; }
+  20% { opacity: 0.5; }
+  80% { opacity: 0.4; }
+  100% { transform: translateY(-20vh) scale(1.1); opacity: 0; }
+}
+
+/* বাংলা বর্ণমালা দোলার অ্যানিমেশন */
+@keyframes gentleFloat {
+  0%, 100% { transform: translateY(0px) rotate(-6deg); }
+  50% { transform: translateY(-20px) rotate(6deg); }
+}
+
+.animate-cloud { animation: cloudMove linear infinite; }
+.animate-bubble-rise { animation: bubbleRise linear infinite; }
+.animate-letter-float { animation: gentleFloat ease-in-out infinite; }
+
+/* তারা মিটমিট করার অ্যানিমেশন */
+@keyframes starTwinkle {
+  0%, 100% {
+    opacity: 0.3;
+    transform: scale(0.85) rotate(0deg);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.2) rotate(15deg);
+  }
+}
+
+.animate-star {
+  animation: starTwinkle ease-in-out infinite;
+}
+
+
+/* ড্যাশবোর্ডের দুই পাশের ব্যাকগ্রাউন্ড হোমপেজের মতো সানশাইন ক্রিম করা */
+.bg-gray-50, .bg-slate-50, .bg-slate-100 {
+  background: linear-gradient(135deg, #FFFDF7 0%, #FEF3C7 50%, #FFEDD5 100%) !important;
+}
+
+/* ড্যাশবোর্ডের সব নীল শেডকে ডিপ অরেঞ্জ থিমে রূপান্তর */
+.bg-indigo-50 {
+  background-color: #fffbeb !important;
+  border: 1px solid #fde68a !important;
+}
+
+.text-indigo-600, .text-indigo-700, .text-cyan-600 {
+  color: #ea580c !important;
+}
+
+.border-indigo-200, .border-indigo-500 {
+  border-color: #f97316 !important;
+}
+/* ড্যাশবোর্ডের সব নীল বাটন ও গ্রেডিয়েন্টকে ডিপ অরেঞ্জ করা */
+.from-indigo-500.to-cyan-500 {
+  background-image: linear-gradient(to right, #ea580c, #f97316, #f59e0b) !important;
+}
+
+
+/* পুরো ড্যাশবোর্ডের ব্যাকগ্রাউন্ড সানশাইন ক্রিম করা */
+/* পুরো ড্যাশবোর্ডের ব্যাকগ্রাউন্ড সানশাইন ক্রিম করা (প্রিলোডার বাদে) */
+body, #root {
+  background: linear-gradient(135deg, #FFFDF7 0%, #FEF3C7 50%, #FFEDD5 100%) !important;
+  min-height: 100vh;
+}
+
+/* ১. হোমপেজ সাদা থাকবে, কিন্তু ড্যাশবোর্ডের মূল ব্যাকগ্রাউন্ড সানশাইন ক্রিম হবে */
+#root > div:has(nav) {
+  background: linear-gradient(135deg, #FFFDF7 0%, #FEF3C7 50%, #FFEDD5 100%) !important;
+  min-height: 100vh;
+}
+
+
+
+
+/* ভাসমান বর্ণমালাগুলোকে ব্যাকগ্রাউন্ডের উপরে আনা (তবে কার্ডের নিচে রাখা) */
+.fixed.inset-0.pointer-events-none {
+  z-index: 1 !important;
+}
+
+/* মাঝখানের কার্ড ও কন্টেন্টগুলোকে বর্ণমালার উপরে রাখা */
+.max-w-3xl, .max-w-5xl, .max-w-6xl, nav, header {
+  position: relative;
+  z-index: 10;
+}
+/* জরুরি (SOS) কার্ড ও বাটনগুলোকে উজ্জ্বল লাল করা */
+.from-red-500, .bg-red-500, .bg-red-600 {
+  background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%) !important;
+  color: #ffffff !important;
+  border: 2px solid #fca5a5 !important;
+  box-shadow: 0 8px 20px -4px rgba(220, 38, 38, 0.45) !important;
+}
+
+.from-red-500:hover, .bg-red-500:hover, .bg-red-600:hover {
+  background: linear-gradient(135deg, #b91c1c 0%, #991b1b 100%) !important;
+  transform: scale(1.03);
+}
+
+/* ড্যাশবোর্ডের ডানে-বামে অতিরিক্ত ফাঁকা জায়গা কমিয়ে কার্ডগুলো প্রশস্ত করা */
+.max-w-5xl, .max-w-6xl {
+  max-width: 96% !important;
+}
+
+
+/* =========================================================
+   পারফেক্ট ডার্ক মোড (আপনার পছন্দের আগের ডিজাইন)
+   ========================================================= */
+
+/* ১. মূল ব্যাকগ্রাউন্ড */
+html.dark-mode,
+html.dark-mode body,
+html.dark-mode #root,
+html.dark-mode .min-h-screen,
+html.dark-mode .bg-gray-50,
+html.dark-mode .bg-slate-50,
+html.dark-mode .bg-slate-100 {
+  background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #0f172a 100%) !important;
+  color: #f8fafc !important;
+}
+
+/* ২. মূল কার্ড ও সাইডবার */
+html.dark-mode aside,
+html.dark-mode .bg-white,
+html.dark-mode .bg-white\/95,
+html.dark-mode .bg-white\/90,
+html.dark-mode div[style*="background"] {
+  background: #1e293b !important;
+  background-color: #1e293b !important;
+  color: #f8fafc !important;
+  border-color: #334155 !important;
+}
+
+/* ৩. কার্ডের ভেতরের বক্স, ইনপুট ও টেবিল */
+html.dark-mode .bg-amber-50,
+html.dark-mode .bg-amber-50\/60,
+html.dark-mode .bg-amber-50\/70,
+html.dark-mode .bg-indigo-50,
+html.dark-mode .bg-red-50,
+html.dark-mode .bg-green-50,
+html.dark-mode .bg-emerald-50,
+html.dark-mode .bg-cyan-50,
+html.dark-mode input,
+html.dark-mode textarea,
+html.dark-mode select,
+html.dark-mode th,
+html.dark-mode td {
+  background: #0f172a !important;
+  background-color: #0f172a !important;
+  color: #f8fafc !important;
+  border-color: #334155 !important;
+}
+
+/* ৪. লেখাগুলো স্পষ্ট সাদা রাখা */
+html.dark-mode h1,
+html.dark-mode h2,
+html.dark-mode h3,
+html.dark-mode p,
+html.dark-mode span,
+html.dark-mode b,
+html.dark-mode label {
+  color: #f1f5f9 !important;
+}
+
+html.dark-mode .text-slate-500,
+html.dark-mode .text-gray-500,
+html.dark-mode .text-gray-400 {
+  color: #94a3b8 !important;
+}
+
+/* ৫. কমলা বাটনগুলোর আসল কমলা রঙ ধরে রাখা */
+html.dark-mode .bg-orange-500 {
+  background-color: #f97316 !important;
+  color: #ffffff !important;
+}
+
+html.dark-mode .from-orange-600.to-amber-500 {
+  background: linear-gradient(to right, #ea580c, #f59e0b) !important;
+  color: #ffffff !important;
+}
+html.dark-mode #root > div:has(nav) {
+  background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #0f172a 100%) !important;
+}
+
+
+
+/* =========================================================
+   ডার্ক মোডে ছোট রঙিন ব্যাজ/ট্যাগ ঠিক করা
+   ========================================================= */
+
+/* হালকা ব্যাকগ্রাউন্ডকে গাঢ় বানানো */
+html.dark-mode .bg-orange-100 { background-color: rgba(249,115,22,.22) !important; }
+html.dark-mode .bg-amber-100  { background-color: rgba(245,158,11,.22) !important; }
+html.dark-mode .bg-yellow-100 { background-color: rgba(234,179,8,.22)  !important; }
+html.dark-mode .bg-green-100,
+html.dark-mode .bg-emerald-100 { background-color: rgba(34,197,94,.22) !important; }
+html.dark-mode .bg-red-100    { background-color: rgba(239,68,68,.22)  !important; }
+html.dark-mode .bg-blue-100,
+html.dark-mode .bg-sky-100,
+html.dark-mode .bg-cyan-100   { background-color: rgba(56,189,248,.22) !important; }
+html.dark-mode .bg-indigo-100,
+html.dark-mode .bg-purple-100 { background-color: rgba(129,140,248,.22) !important; }
+
+/* রঙিন লেখাকে উজ্জ্বল করা */
+html.dark-mode .text-orange-600, html.dark-mode .text-orange-700 { color: #fdba74 !important; }
+html.dark-mode .text-amber-600,  html.dark-mode .text-amber-700  { color: #fcd34d !important; }
+html.dark-mode .text-yellow-600, html.dark-mode .text-yellow-700 { color: #fde047 !important; }
+html.dark-mode .text-green-600,  html.dark-mode .text-green-700,
+html.dark-mode .text-emerald-600, html.dark-mode .text-emerald-700 { color: #86efac !important; }
+html.dark-mode .text-red-600,    html.dark-mode .text-red-700    { color: #fca5a5 !important; }
+html.dark-mode .text-blue-600,   html.dark-mode .text-blue-700,
+html.dark-mode .text-sky-700,    html.dark-mode .text-cyan-700   { color: #7dd3fc !important; }
+html.dark-mode .text-indigo-600, html.dark-mode .text-indigo-700,
+html.dark-mode .text-purple-700  { color: #c4b5fd !important; }
